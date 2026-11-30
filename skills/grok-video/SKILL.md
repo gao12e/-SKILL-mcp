@@ -10,6 +10,7 @@ For multi-shot sequences, ensemble scenes, complex blocking, or disaster progres
 
 ## Before a request
 
+- For episode production, use the approved scene-based shooting script and continuity-checked shot sequence as the source. Do not write prompts as isolated character or object descriptions when the action belongs to an established scene. Preserve scene geography, character blocking, background activity, story-clock order and the previous/next shot handoff.
 - Read the active project, canvas and exact source/shotlist state. Resolve an existing image or video by stable shot ID and operation receipt before making a new request.
 - Discover the live Grok Imagine Video model and its parameters through the connected tools. Use the current provider model ID explicitly when the user names it. Do not copy provider IDs, limits or default parameters from an old task.
 - Before generation, resolve every @{nodeId:label} against the current canvas_query result. Copy the exact node ID and canonical label, and confirm the referenced node is present and has the intended media type. A filename alias or display label is not a substitute. After a context refresh, query again before reusing references.
@@ -29,6 +30,8 @@ For multi-shot sequences, ensemble scenes, complex blocking, or disaster progres
 - For dialogue, specify the speaker, exact line, delivery, mouth timing and relevant listener reaction. Use the actual recording to place the edit. Give a post-line hold only when an observable reaction or incoming action uses that time.
 - For disaster and spectacle, show scale through people and architectural anchors. Specify the force source, first displacement, propagation through structure, peak, debris direction and aftermath. Keep the same architectural landmarks between before/during/after images.
 - Separate story-clock time from playback time. Treat a stated countdown as event chronology, then select real-time display, ellipsis or cross-cutting according to the scene. Keep transition durations attached to events, not to arbitrary media clip length.
+- For a scripted scene, carry forward the approved scene geography and beat sequence before writing a prompt. A prompt must locate the character in that shared space, preserve off-center background activity that matters, and connect its start/end state to adjacent shots. A set of attractive isolated portraits does not establish scene continuity.
+- When an exact story interval is known, keep its event order intact while estimating each clip's playback length separately. Mark invented sub-intervals as production estimates. Compress elapsed time through visible crowd movement, changing environment, action, sound bridge or a clear cut, rather than a motionless dialogue tail.
 - For still-image generation, prepare the exact starting state of this shot. Do not illustrate multiple moments in one frame. Put precise text such as signs, labels and screen graphics in post-production unless exact typography is verified.
 
 ## Submit and follow through
