@@ -33,7 +33,7 @@ For multi-shot sequences, ensemble scenes, complex blocking, or disaster progres
 
 ## Submit and follow through
 
-- Use the provider and schema already configured in AI Canvas. Add the specified model ID to `modelRef` when the user has identified the Grok model. Preserve the prepared shotlist reference and attach only the selected shot's exact reference images.
+- Use the provider and schema already configured in AI Canvas. Add the specified model ID to `modelRef` when the user has identified the Grok model. Keep shotlist_read as the source for selected-shot facts. Include its mention only when the generation tool accepts shotlist references. For the AI Canvas 0.11.10 media_generate parser limitation, follow ai-canvas-request-recovery, use only real media-node references, and bind a successful output to the stable shot row.
 - Use an operation key for paid generation. Record the returned operation identity and node ID. On timeout or unknown status, inspect the original receipt and pending-task state and resume that same task when allowed. Never create a duplicate paid submission to replace an uncertain request.
 - If a request returns HTTP 413, inspect the original operation receipt, then plan a materially smaller request by reducing image count or dimensions and removing unrelated context. Do not repeat the same oversized payload.
 - Inspect the resulting image/video at beginning, middle, end and at suspected action changes. Check character identity, action direction, object ownership, screen direction, scene anchors, audio/dialogue and motion physics. Mark the shot ready only after the full relevant interval plays correctly. Record the specific failure and change the prompt or source frame that caused it.

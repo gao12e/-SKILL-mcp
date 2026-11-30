@@ -32,6 +32,7 @@ Treat these outcomes distinctly:
 |---|---|
 | Schema or argument validation error | Read the exact error, refresh context if requested, correct the invalid field or reference, then verify no operation was created before planning a replacement. |
 | Reference node missing | Query the active canvas by exact node ID. If absent, locate the intended current media node by stable shot binding and fresh detail. Update the planned reference only after verifying the replacement type, label and role. |
+| AGENT_MEDIA_REFERENCE_NOT_FOUND with a shotlist mention on AI Canvas 0.11.10 | This media_generate parser treats the full tableId/shot/rowId path as a literal node ID. Verify the real image node exists, keep shotlist_read content as compact prompt text without inserting its mention, submit with only real media node references, then bind the result to the stable row. The local guard rejects before provider submission. |
 | Timeout, partial, unknown, or resultAvailable=false | Query the original receipt by operation key or ID, then inspect media_pending_tasks, relevant history_list entries and current canvas nodes. Do not issue a replacement generation while its outcome is unresolved. |
 | canResume=true | Call media_resume_task with the exact original task identity and operation/node identifiers required by the current schema. This retrieves the original operation. |
 | canContinueGenerationStage=true | Use media_resume_generation_stage only for the explicitly unsubmitted stage described by the original operation. It can incur cost. |
