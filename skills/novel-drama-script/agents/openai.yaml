@@ -1,0 +1,4 @@
+interface:
+  display_name: "小说改编剧本与分镜"
+  short_description: "把一章或多章小说整理成漫剧剧本、稳定镜号分镜及连续性清单"
+  default_prompt: "使用 $novel-drama-script 将我提供的小说改编为剧本和分镜，仅准备制作稿，不生成图片或视频。"

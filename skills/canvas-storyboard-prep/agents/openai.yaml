@@ -1,0 +1,4 @@
+interface:
+  display_name: "分镜转画布节点与提示词"
+  short_description: "按分镜准备图片和视频节点、资产引用及逐镜提示词，保留待生成状态"
+  default_prompt: "使用 $canvas-storyboard-prep 按定稿分镜在AI Canvas准备图片和视频节点，写好提示词，仅创建和更新，不请求生成。"

@@ -1,0 +1,6 @@
+interface:
+  display_name: "Grok Video"
+  short_description: "Write, generate, and review Grok video shots"
+  default_prompt: "Use $grok-video to prepare a continuity-checked Grok video shot from the selected script and reference images."
+policy:
+  allow_implicit_invocation: true

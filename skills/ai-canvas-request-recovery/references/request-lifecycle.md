@@ -1,0 +1,49 @@
+# AI Canvas MCP request lifecycle
+
+## 1. Read the live contract
+
+Before calling a tool whose parameters are uncertain, use tools_search to find it and tools_describe to read its complete schema. Reuse a complete schema returned by tools_search(detail="schema"). Do not infer API fields from a node card, an earlier project, or a neighboring model.
+
+For schema version 2, read app_get_state or another current-context response and carry its full expectedContext unchanged in the next call. Do not synthesize an envelope from memory. When the host reports CONTEXT_REFRESH_REQUIRED, make no write or generation call until a fresh read provides the replacement context. Re-read immediately after a successful mutation before another write because the canvas revision may have advanced.
+
+Read the selected model capability with media_model_parameters. Confirm the intended kind, input mode, supported image-reference count, ratio, resolution, duration, and audio fields. Omitted capability fields are unconfirmed, not implicitly supported. Send only parameters accepted by the selected tool and declared capability.
+
+## 2. Resolve inputs
+
+Run canvas_query(detail=true) for the exact node IDs that will be referenced. Confirm the ID exists in the active canvas, the canonical label matches the current node, its type is suitable, and it has a usable output. For long prompt fields, explicitly select the one node and textField="prompt" when inspection is needed.
+
+For a shotlist workflow, use shotlist_read on stable row IDs. Copy the returned shot mention verbatim. Reference the current shot row only, not the entire shotlist. Keep a separate @{nodeId:label} reference for each image actually used. A connection does not establish image ordering when the model prompt supports ordered image references.
+
+Assign each image a distinct role, such as approved start frame, scene geometry, character identity, or required endpoint. Prefer the approved bound frame and the smallest reference set that maintains continuity. Before a Grok video request, verify that the prompt starting action can physically continue from the actual first frame.
+
+## 3. Submit one planned operation
+
+For a paid media request, use an operation key at the tool-call envelope level, not inside arguments. Use a stable key for that exact intended request. A changed prompt, model, reference, or duration is a newly planned intent and needs a new key only after the earlier intent outcome is known.
+
+Keep prompts and attachments scoped to the current shot. Estimate the serialized request including image encoding, JSON and routing context. Base64 increases raw image size by about one third. Target below 48 MiB to retain headroom under a 64 MiB route limit.
+
+Do not fan out retries or run overlapping submissions for the same shot. A successful tool response or started phase is not proof that the provider delivered media. Read-only results should be targeted and compact. Use exact node IDs or stable shot row IDs, request only fields needed for the decision, and avoid repeating large project or task dumps.
+
+## 4. Recover by evidence
+
+Treat these outcomes distinctly:
+
+| Observation | Required next action |
+|---|---|
+| Schema or argument validation error | Read the exact error, refresh context if requested, correct the invalid field or reference, then verify no operation was created before planning a replacement. |
+| Reference node missing | Query the active canvas by exact node ID. If absent, locate the intended current media node by stable shot binding and fresh detail. Update the planned reference only after verifying the replacement type, label and role. |
+| Timeout, partial, unknown, or resultAvailable=false | Query the original receipt by operation key or ID, then inspect media_pending_tasks, relevant history_list entries and current canvas nodes. Do not issue a replacement generation while its outcome is unresolved. |
+| canResume=true | Call media_resume_task with the exact original task identity and operation/node identifiers required by the current schema. This retrieves the original operation. |
+| canContinueGenerationStage=true | Use media_resume_generation_stage only for the explicitly unsubmitted stage described by the original operation. It can incur cost. |
+| Completed media is found | Inspect the actual output, bind it to the correct stable shot row when appropriate, and verify the binding by reading the row again. |
+| Original outcome is confirmed failed or no submission occurred | Only then plan a replacement. Correct the identified cause, use a new key for the materially new intent, and send one request. |
+
+If a result is absent from history, that alone does not prove provider non-acceptance. Combine the operation receipt, task recovery state and canvas result query. If the host gives manual_review_only or needsReview=true, preserve the receipt identity and continue read-only verification rather than submitting again.
+
+A malformed local reference can be rejected before a paid provider call. Verify the failed operation record, returned error node and pending task list before deciding it is safe to create a corrected request. An error-status output node alone does not prove that the provider never accepted the request. Never interpret a tool error string alone as proof of whether billing or provider execution occurred.
+
+## 5. Verify and clean
+
+After an operation, query its returned node ID and the intended shotlist row. Verify media kind, success/readiness, actual model and parameters, stable shot association, input references, and edge direction. Inspect generated media at the start, middle, end and any suspect action transition before acceptance.
+
+Before deleting a node, confirm it has no shot frame/video binding, no connection required by an active generator, no current edit dependency, and no pending task. Delete only confirmed abandoned nodes. Re-query after deletion and verify intended assets and bindings remain available.
