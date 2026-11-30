@@ -39,6 +39,8 @@ Treat these outcomes distinctly:
 | Completed media is found | Inspect the actual output, bind it to the correct stable shot row when appropriate, and verify the binding by reading the row again. |
 | Original outcome is confirmed failed or no submission occurred | Only then plan a replacement. Correct the identified cause, use a new key for the materially new intent, and send one request. |
 
+If a locally validated request returns AGENT_MEDIA_RECOVERY_PENDING, inspect its exact operation ID and canvas node, then locate the corresponding pending-task record. When that record reports outcome-unknown, needsReview=true, and canResume=false, retain the request identity and stop paid submissions for that intent until a status or provider-result read resolves it. A canvas error state does not establish provider rejection.
+
 If a result is absent from history, that alone does not prove provider non-acceptance. Combine the operation receipt, task recovery state and canvas result query. If the host gives manual_review_only or needsReview=true, preserve the receipt identity and continue read-only verification rather than submitting again.
 
 A malformed local reference can be rejected before a paid provider call. Verify the failed operation record, returned error node and pending task list before deciding it is safe to create a corrected request. An error-status output node alone does not prove that the provider never accepted the request. Never interpret a tool error string alone as proof of whether billing or provider execution occurred.
