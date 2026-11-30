@@ -51,4 +51,6 @@ A malformed local reference can be rejected before a paid provider call. Verify 
 
 After an operation, query its returned node ID and the intended shotlist row. Verify media kind, success/readiness, actual model and parameters, stable shot association, input references, and edge direction. Inspect generated media at the start, middle, end and any suspect action transition before acceptance.
 
+When archiving an existing node with `file_media_download`, call `begin`, read sequentially from each returned `nextOffset`, and decode the returned `data` field as Base64. Verify each chunk against its returned checksum before appending it to the destination. Close the download after `eof`. Confirm the completed file size equals `totalBytes` and compare SHA-256 when the source filename is a content hash. Do not treat a filename match or a successful write call as proof of an exact archive. If the destination size or hash is wrong, remove only that incomplete file and repeat the read from a fresh `begin`; never regenerate media to repair an archive copy.
+
 Before deleting a node, confirm it has no shot frame/video binding, no connection required by an active generator, no current edit dependency, and no pending task. Delete only confirmed abandoned nodes. Re-query after deletion and verify intended assets and bindings remain available.
