@@ -33,7 +33,9 @@ if ($LASTEXITCODE -ne 0) { throw 'git add failed' }
 git -C $repoRoot diff --cached --quiet
 $diffState = $LASTEXITCODE
 if ($diffState -eq 0) {
-    Write-Output 'No skill or MCP source changes to sync.'
+    git -C $repoRoot push --set-upstream origin main
+    if ($LASTEXITCODE -ne 0) { throw 'GitHub push failed. Local commits remain available for retry.' }
+    Write-Output 'No new skill or MCP source changes. Existing commits are pushed or already up to date.'
     exit 0
 }
 if ($diffState -ne 1) { throw 'Could not inspect staged changes' }
