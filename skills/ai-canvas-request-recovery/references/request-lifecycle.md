@@ -8,6 +8,8 @@ For schema version 2, read app_get_state or another current-context response and
 
 Read the selected model capability with media_model_parameters. Confirm the intended kind, input mode, supported image-reference count, ratio, resolution, duration, and audio fields. Omitted capability fields are unconfirmed, not implicitly supported. Send only parameters accepted by the selected tool and declared capability.
 
+For `media_generate`, the input schema exposes some fields shared by multiple models. Before submission, intersect those fields with the selected model capability. For example, do not send `imageOutputFormat` merely because the tool schema lists it. If the image model declares a fixed format or fixed dimensions and omits an override field, leave that field out. Keep exact references returned by the asset or canvas query and preserve their intended Picture order.
+
 ## 2. Resolve inputs
 
 Run canvas_query(detail=true) for the exact node IDs that will be referenced. Confirm the ID exists in the active canvas, the canonical label matches the current node, its type is suitable, and it has a usable output. For long prompt fields, explicitly select the one node and textField="prompt" when inspection is needed.
