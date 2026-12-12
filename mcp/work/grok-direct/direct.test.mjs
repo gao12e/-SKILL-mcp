@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -130,7 +130,8 @@ test('upstream failure is reported once, without echoing request data', async t 
 });
 
 async function waitUntilReady(url) {
-  for (let i = 0; i < 30; i++) {
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
     const response = await fetch(url, {headers});
     assert.equal(response.status, 200);
     const info = await response.json();
@@ -191,6 +192,85 @@ const saved = '/v1/videos/finished';
 const completed = ({url}) => url.endsWith('/content')
   ? new Response(video,{headers:{'content-type':'video/mp4'}})
   : Response.json({status:'done'});
+
+test('an accepted task stays queryable while the provider registers its ID', async t => {
+  let polls = 0;
+  const {origin,submit,requests} = await setup(t, req => {
+    if (req.method==='POST') return Response.json({request_id:'finished'});
+    if (req.url.endsWith(saved) && ++polls===1) return new Response(null,{status:404});
+    return completed(req);
+  });
+  assert.equal((await (await submit(input())).json()).id,'finished');
+  const info = await waitUntilReady(origin+saved);
+  assert.equal(info.status,'completed');
+  assert.deepEqual(requests.map(r=>r.method),['POST','GET','GET','GET']);
+});
+
+test('a late content endpoint keeps the original job processing through download', async t => {
+  let reads = 0;
+  const {origin,requests} = await setup(t,req => {
+    if (req.url.endsWith('/content') && ++reads===1) return new Response(null,{status:404});
+    return completed(req);
+  });
+  const info = await waitUntilReady(origin+saved);
+  assert.equal(info.status,'completed');
+  const result = await fetch(info.url,{headers});
+  assert.deepEqual(Buffer.from(await result.arrayBuffer()),video);
+  assert.deepEqual(requests.map(r=>r.url.split('/').at(-1)),['finished','content','content']);
+});
+
+test('a status connection reset is recoverable without another generation', async t => {
+  let calls=0;
+  const {origin,requests} = await setup(t,req => {
+    if (++calls===1) throw new TypeError('fetch failed',{cause:{code:'ECONNRESET'}});
+    return completed(req);
+  });
+  assert.equal((await waitUntilReady(origin+saved)).status,'completed');
+  assert.deepEqual(requests.map(r=>r.method),['GET','GET','GET']);
+});
+
+test('a missing local file between completed and save is recovered by the same content GET', async t => {
+  const {origin,requests,dir} = await setup(t,completed);
+  const info = await waitUntilReady(origin+saved);
+  const [file] = await readdir(dir);
+  await unlink(path.join(dir,file));
+  const response = await fetch(info.url,{headers}).catch(()=>null);
+  assert.equal(response?.status,200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),video);
+  assert.deepEqual(requests.map(r=>r.url.split('/').at(-1)),['finished','content','content']);
+});
+
+test('unrecognized jobs and rejected credentials still report upstream errors immediately', async t => {
+  const {origin,requests} = await setup(t,req => new Response(null,{status:req.url.endsWith('/content') ? 403 : 404}));
+  assert.equal((await fetch(origin+saved,{headers})).status,404);
+  assert.equal((await fetch(origin+saved+'/content',{headers})).status,403);
+  assert.equal(requests.length,2);
+});
+
+test('an interrupted download discards partial bytes before reading the same content again', async t => {
+  let reads = 0;
+  const {origin,requests,dir} = await setup(t,req => {
+    if (!req.url.endsWith('/content') || ++reads>1) return completed(req);
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(video.subarray(0,5)); },
+      pull(controller) { controller.error(Object.assign(new Error('reset'),{code:'ECONNRESET'})); }
+    });
+    return new Response(body,{headers:{'content-type':'video/mp4'}});
+  });
+  const info = await waitUntilReady(origin+saved);
+  const response = await fetch(info.url,{headers});
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),video);
+  assert.deepEqual(requests.map(r=>r.method),['GET','GET','GET']);
+  assert.equal((await readdir(dir)).length,1);
+});
+
+test('a persistent read outage stops after bounded attempts and leaves no partial video', async t => {
+  const {origin,requests,dir} = await setup(t,()=>new Response(null,{status:503}));
+  const response = await fetch(origin+saved+'/content',{headers});
+  assert.equal(response.status,503);
+  assert.deepEqual(requests.map(r=>r.method),['GET','GET','GET']);
+  assert.deepEqual(await readdir(dir),[]);
+});
 
 test('restart retrieves a verified local result without the provider, scoped to the original connection', async t => {
   const first = await setup(t,completed);

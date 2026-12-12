@@ -4,6 +4,7 @@ import { mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import {setTimeout as delay} from 'node:timers/promises';
 
 const origin = 'https://www.cnhall.com';
 const model = 'grok-imagine-video-1.5';
@@ -13,11 +14,36 @@ const ratios = new Set(['16:9','9:16','1:1','4:3','3:4','3:2','2:3']);
 const jobId = /^[a-zA-Z0-9_-]{1,128}$/;
 const lifetime = 24 * 60 * 60_000;
 const defaultCache = path.resolve(import.meta.dirname, '../../tmp/grok-video');
+const retryableStatus = new Set([408, 500, 502, 503, 504]);
+const retryableNetwork = new Set(['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
 
 class RequestError extends Error {
   constructor(status, message) {
     super(message);
     this.status = status;
+  }
+}
+
+class UpstreamError extends RequestError {}
+
+function taskKey(authorization, id) {
+  return createHash('sha256').update(authorization).update('\0').update(id).digest('hex');
+}
+
+// Only read an existing job. Never replay a generation, auth failure, or rejected payload.
+async function readOriginal(read, signal, allowPending404) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      return await read();
+    } catch (error) {
+      const transient = error instanceof UpstreamError
+        ? retryableStatus.has(error.status) || (allowPending404 && error.status === 404)
+        : error.name === 'TimeoutError' || retryableNetwork.has(error.cause?.code ?? error.code);
+      if (signal.aborted || !transient || attempt >= 2) throw error;
+      await delay(attempt === 0 ? 1000 : 3000, undefined, {signal});
+    }
   }
 }
 
@@ -92,9 +118,19 @@ async function downloadVideo(request, id, authorization, file, signal) {
   const type = upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   if (upstream.status !== 200 || !upstream.body || !['video/mp4','application/octet-stream'].includes(type)) {
     await upstream.body?.cancel();
-    throw new RequestError(upstream.ok ? 502 : upstream.status, `cnhall 视频下载异常（HTTP ${upstream.status}）`);
+    if (upstream.ok) throw new RequestError(502, '上游未返回可保存的视频文件');
+    throw new UpstreamError(upstream.status, `cnhall 视频下载异常（HTTP ${upstream.status}）`);
   }
-  await pipeline(upstream.body, createWriteStream(file, {flags:'wx'}), {signal});
+  const output = createWriteStream(file, {flags:'wx'});
+  const closed = new Promise(resolve => output.once('close', resolve));
+  try {
+    await pipeline(upstream.body, output, {signal});
+  } catch (error) {
+    // The source can fail before Windows has finished opening the destination.
+    await closed;
+    await unlink(file).catch(e=>{if (e.code !== 'ENOENT') throw e;});
+    throw error;
+  }
   const handle = await open(file, 'r');
   try {
     const {size} = await handle.stat();
@@ -146,7 +182,7 @@ async function restore(cache, key) {
 }
 
 // Keep polling responsive while the provider is still transferring the finished video.
-function startDownload(cache, key, id, authorization, request) {
+function startDownload(cache, key, id, authorization, request, confirmed = false) {
   const {dir, downloads} = cache;
   if (downloads.has(key)) return downloads.get(key);
   const file = path.join(dir,`${randomUUID()}.part`);
@@ -154,7 +190,7 @@ function startDownload(cache, key, id, authorization, request) {
   const entry = {file, controller};
   downloads.set(key, entry);
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
-  entry.pending = downloadVideo(request, id, authorization, file, signal)
+  entry.pending = readOriginal(() => downloadVideo(request, id, authorization, file, signal), signal, confirmed)
     .then(async size => {
       const finalPath = path.join(dir,`${key}.${await fingerprint(file)}.mp4`);
       await rename(file,finalPath);
@@ -195,7 +231,12 @@ async function route(req, res, request, cache) {
   if (!/^Bearer \S+$/i.test(authorization || '')) throw new RequestError(401, '请在画布直传连接中填写 cnhall API Key');
 
   const id = job?.[1];
-  const key = job && createHash('sha256').update(authorization).update('\0').update(id).digest('hex');
+  const key = job && taskKey(authorization,id);
+  const cached = job && downloads.get(key);
+  if (cached?.size) {
+    const file = await stat(cached.file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (file?.size !== cached.size && downloads.get(key) === cached) clearDownload(downloads,key);
+  }
   if (job && !downloads.has(key)) await restore(cache,key);
   if (job && (downloads.has(key) || job[2])) {
     const entry = startDownload(cache, key, id, authorization, request);
@@ -210,28 +251,36 @@ async function route(req, res, request, cache) {
     return pipeline(createReadStream(entry.file), res);
   }
 
-  // Forward a single request to the configured upstream. Never persist keys or follow redirects.
-  const options = {method:req.method, headers:{Authorization:authorization}, redirect:'error', signal:AbortSignal.timeout(120000)};
+  const options = {method:req.method, headers:{Authorization:authorization}, redirect:'error'};
   if (submit) {
     options.body = await videoBody(await readForm(req));
     options.headers['Content-Type'] = 'application/json';
   }
-  const upstream = await request(origin + req.url, options);
-  if (!upstream.ok) {
-    await upstream.body?.cancel();
-    throw new RequestError(upstream.status, `cnhall 请求失败（HTTP ${upstream.status}）`);
+  async function fetchJson(signal) {
+    const upstream = await request(origin + req.url, {...options,signal});
+    if (!upstream.ok) {
+      await upstream.body?.cancel();
+      throw new UpstreamError(upstream.status, `cnhall 请求失败（HTTP ${upstream.status}）`);
+    }
+    return upstream.json();
   }
-  const data = await upstream.json();
+  // Keep the entire status read inside Canvas's 120 s per-poll deadline.
+  const data = job
+    ? await readOriginal(() => fetchJson(AbortSignal.timeout(30000)), cache.shutdown.signal, cache.accepted.has(key))
+    : await fetchJson(AbortSignal.timeout(120000));
   if (list) return send(res, 200, {object:'list', data:data.data.filter(item => item.id === model)});
   if (submit) {
     if (typeof data.request_id !== 'string' || !jobId.test(data.request_id)) {
       throw new RequestError(502, '提交结果待核对，请在 cnhall 查看原任务');
     }
+    const accepted = taskKey(authorization,data.request_id);
+    cache.accepted.add(accepted);
+    setTimeout(() => cache.accepted.delete(accepted), 120000).unref();
     return send(res, 200, {id:data.request_id, status:'queued'});
   }
   const status = String(data.status).toLowerCase();
   if (['completed','succeeded','success','done'].includes(status)) {
-    startDownload(cache, key, id, authorization, request);
+    startDownload(cache, key, id, authorization, request, true);
     return send(res, 200, {id, status:'processing'});
   }
   if (['failed','error','canceled','cancelled','expired'].includes(status)) {
@@ -242,7 +291,7 @@ async function route(req, res, request, cache) {
 
 export function createBridge(request = fetch, dir = defaultCache) {
   const downloads = new Map();
-  const cache = {dir, downloads};
+  const cache = {dir, downloads, accepted:new Set(), shutdown:new AbortController()};
   const server = createServer((req, res) => {
     route(req, res, request, cache).catch(error => {
       if (res.headersSent) return res.destroy();
@@ -251,6 +300,7 @@ export function createBridge(request = fetch, dir = defaultCache) {
     });
   });
   server.on('close', () => {
+    cache.shutdown.abort();
     for (const key of downloads.keys()) clearDownload(downloads, key);
   });
   return server;
