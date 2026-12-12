@@ -1,5 +1,8 @@
 . (Join-Path $PSScriptRoot 'ai-canvas-env.ps1')
-$application = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'ai-canvas/app/ai-canvas-tauri.exe'))
+foreach ($folder in @($env:TEMP, $env:WEBVIEW2_USER_DATA_FOLDER, (Join-Path $PSScriptRoot 'work'))) {
+    [void][IO.Directory]::CreateDirectory($folder)
+}
+$application = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'ai-canvas/app/AI Canvas/ai-canvas-tauri.exe'))
 $running = Get-Process -Name 'ai-canvas-tauri' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $application }
 if (-not $running) {
     $proxyUrl = 'http://127.0.0.1:7897'
@@ -58,4 +61,16 @@ if (-not $running) {
         Start-Process @startParameters
     }
 }
-& (Join-Path $PSScriptRoot 'start-video-archive.ps1')
+$log = Join-Path $PSScriptRoot 'work\canvas-start.log'
+try {
+    & (Join-Path $PSScriptRoot 'work\grok-direct\start.ps1')
+} catch {
+    $bridgeError = $_
+    Add-Content -LiteralPath $log -Value "$(Get-Date -Format o) DIRECT_START_FAILED" -Encoding UTF8
+}
+try {
+    & (Join-Path $PSScriptRoot 'start-video-archive.ps1')
+} catch {
+    Add-Content -LiteralPath $log -Value "$(Get-Date -Format o) ARCHIVE_START_FAILED" -Encoding UTF8
+}
+if ($bridgeError) { throw $bridgeError }

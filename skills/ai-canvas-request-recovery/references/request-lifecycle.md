@@ -8,6 +8,10 @@ For schema version 2, read app_get_state or another current-context response and
 
 Read the selected model capability with media_model_parameters. Confirm the intended kind, input mode, supported image-reference count, ratio, resolution, duration, and audio fields. Omitted capability fields are unconfirmed, not implicitly supported. Send only parameters accepted by the selected tool and declared capability.
 
+For new nodes in the local AI Canvas installation, resolve model IDs from `app_get_state` each session. Project defaults can be stale while unresolved media tasks lock settings. When the user leaves the model open and these connections are available, select `Grok Imagine Video 1.5 · 本机直传` for Grok reference video, `GPT Image 2.5 Flare` for variable-size text-to-image, and `GPT Image 2.5 Flare · 参考图专用` for image editing (check the live reference limit). The local JSON video route depended on a host returning HTTP 412, and the configured image group returned 404 for 2.6 Flare. Preserve explicit user choices and the original provider on recovery.
+
+The local direct video route runs with the manually opened canvas. If its loopback service is unavailable, verify `http://127.0.0.1:19736/health` against the running canvas PID and use `MCP/work/grok-direct/start.ps1` with the existing app. For an interrupted save, use the original recovery action. The bridge can retrieve the same completed payload across restarts.
+
 For `media_generate`, the input schema exposes some fields shared by multiple models. Before submission, intersect those fields with the selected model capability. For example, do not send `imageOutputFormat` merely because the tool schema lists it. If the image model declares a fixed format or fixed dimensions and omits an override field, leave that field out. Keep exact references returned by the asset or canvas query and preserve their intended Picture order.
 
 ## 2. Resolve inputs

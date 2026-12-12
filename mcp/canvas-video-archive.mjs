@@ -1,131 +1,188 @@
-import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
+import {createHash, randomUUID} from 'node:crypto';
+import {createReadStream} from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
+import {LoopbackClient, parseCliArgs} from './ai-canvas/app/AI Canvas/ai-canvas-mcp.mjs';
 
-const root = path.dirname(fileURLToPath(import.meta.url));
+const root = import.meta.dirname;
 const work = path.join(root, 'work', 'video-archive');
 const exportsRoot = path.join(root, '..', 'shiping');
-await fs.mkdir(work, { recursive: true });
-let lock;
-try { lock = await fs.open(path.join(work, 'worker.lock'), 'wx'); }
-catch (e) {
-  if (e.code !== 'EEXIST') throw e;
-  const pid = Number(await fs.readFile(path.join(work, 'worker.lock'), 'utf8'));
-  let alive = false;
-  try { process.kill(pid, 0); alive = true; } catch (e) { if(e.code==='EPERM') alive=true; }
-  if (alive) process.exit(0);
-  await fs.unlink(path.join(work, 'worker.lock'));
-  lock = await fs.open(path.join(work, 'worker.lock'), 'wx');
-}
-await lock.writeFile(String(process.pid));
 const manifestPath = path.join(work, 'index.json');
-let manifest;
-try { manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')); }
-catch(e) { if(e.code!=='ENOENT') throw e; manifest={canvases:{},receipts:{}}; }
-manifest.canvases['c2-b5e7831e-527e-431c-9f10-7a0c1328be09'] ??= '第十家_汇流城';
-const safe = s => String(s).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[ .]+$/g,'').slice(0,100) || '未命名';
-const hash = async p => crypto.createHash('sha256').update(await fs.readFile(p)).digest('hex');
-const inside = (base,p) => { const r=path.relative(base,p); return r && !r.startsWith('..') && !path.isAbsolute(r); };
-const log = async event => {
-  const p=path.join(work,'status.log');
-  try { if((await fs.stat(p)).size>512000) await fs.writeFile(p,''); } catch(e) { if(e.code!=='ENOENT') throw e; }
-  await fs.appendFile(p,`${new Date().toISOString()} ${event}\n`);
-};
-let next=0, child, names=new Set(); const pending=new Map();
-function rpc(method,params) {
-  const id=++next;
-  return new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>{pending.delete(id);reject(new Error('MCP_TIMEOUT'));},45000);
-    pending.set(id,{resolve,reject,timer});
-    child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');
-  });
+const lockPath = path.join(work, 'worker.lock');
+const once = process.argv.includes('--once');
+const canvasPid = Number(process.argv[2]);
+const client = new LoopbackClient({...parseCliArgs(['--port','27149']),timeoutMs:45000});
+const safe = s => String(s).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0,100).replace(/[ .]+$/g,'') || '未命名';
+const digest = data => createHash('sha256').update(data).digest('hex');
+
+function alive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
-function unpack(result) {
-  const rows=[];
-  for(const c of result.content??[]) if(c.type==='text') { try {rows.push(JSON.parse(c.text));} catch {} }
-  if(result.isError || rows.some(x=>x.errorCode)) throw new Error(rows.find(x=>x.errorCode)?.errorCode || 'MCP_READ_ERROR');
-  return rows;
+
+async function acquire() {
+  const ticket = path.join(work, `${process.pid}.lock`);
+  await fs.writeFile(ticket, JSON.stringify({pid:process.pid,canvasPid}));
+  try {
+    for (let i=0; i<100; i++) {
+      try { await fs.link(ticket,lockPath); return true; }
+      catch (e) { if (e.code !== 'EEXIST') throw e; }
+      let owner;
+      try { owner = JSON.parse(await fs.readFile(lockPath,'utf8') || '0'); }
+      catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+      if (!alive(owner.pid ?? owner)) {
+        await fs.unlink(lockPath).catch(e=>{if(e.code!=='ENOENT') throw e;});
+      } else if (once || owner.canvasPid === canvasPid) return false;
+      else await delay(250);
+    }
+    throw Error('ARCHIVE_BUSY');
+  } finally { await fs.unlink(ticket); }
 }
-async function call(name,args) {
-  const result=await rpc('tools/call', names.has('tools_call') ? {name:'tools_call',arguments:{name,arguments:args}} : {name,arguments:args});
-  return unpack(result);
+
+async function log(event) {
+  const file = path.join(work,'status.log');
+  try { if ((await fs.stat(file)).size>512000) await fs.writeFile(file,''); }
+  catch (e) { if (e.code !== 'ENOENT') throw e; }
+  await fs.appendFile(file,`${new Date().toISOString()} ${event}\n`);
 }
-async function connect() {
-  child=spawn(process.execPath,[path.join(root,'ai-canvas','app','ai-canvas-mcp.mjs'),'--port','27149'],{windowsHide:true,cwd:root,stdio:['pipe','pipe','pipe']});
-  child.stderr.on('data',()=>{});
-  createInterface({input:child.stdout}).on('line',line=>{
-    let msg;try{msg=JSON.parse(line);}catch{return;}
-    if(msg.method==='ping'&&msg.id) child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:msg.id,result:{}})+'\n');
-    const p=pending.get(msg.id);if(!p)return;clearTimeout(p.timer);pending.delete(msg.id);
-    msg.error?p.reject(new Error('MCP_RPC_ERROR')):p.resolve(msg.result);
-  });
-  child.on('exit',()=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(new Error('MCP_EXIT'));}pending.clear();});
-  await rpc('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'canvas-video-archive-readonly',version:'1.0'}});
-  child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
-  const list=await rpc('tools/list',{}); names=new Set(list.tools.map(t=>t.name));
+
+async function call(name,args={},context) {
+  const result = await client.request('tools/call',{name:'tools_call',arguments:{name,arguments:args}});
+  if (result.isError) throw Error('MCP_READ_FAILED');
+  const rows = result.content.filter(c=>c.type==='text').map(c=>JSON.parse(c.text));
+  const current = rows.find(row=>row.expectedContext)?.expectedContext;
+  if (context && ['runtimeEpoch','projectId','projectEpoch','canvasId','canvasEpoch','canvasRevision']
+      .some(field=>current?.[field]!==context[field])) throw Error('CANVAS_CHANGED');
+  return [rows[0],current];
 }
-async function scan() {
-  const state=await call('app_get_state',{});
-  const info=state.find(x=>x.project?.id);if(!info)return;
-  const context=state.find(x=>x.expectedContext)?.expectedContext;
-  const canvasId=context?.canvasId ?? info.project.id;
-  let nodes=[];let offset=0;let queryContext;
-  for(;;){
-    const rows=await call('canvas_query',{nodeType:'ai-video',detail:true,limit:50,offset});
-    const page=rows.find(x=>x.nodes);const c=rows.find(x=>x.expectedContext)?.expectedContext;
-    if(!page || page.projectId!==info.project.id || c?.canvasId!==canvasId) throw new Error('CANVAS_CHANGED');
-    queryContext ??= c;
-    if(c?.canvasRevision!==queryContext.canvasRevision)throw new Error('CANVAS_CHANGED');
-    nodes.push(...page.nodes);if(!page.hasMore)break;offset=page.nextOffset??offset+page.returned;
+
+async function hashFile(file) {
+  const sum = createHash('sha256');
+  for await (const chunk of createReadStream(file)) sum.update(chunk);
+  return sum.digest('hex');
+}
+
+async function copyOriginal(source, temp, context) {
+  const handle = await fs.open(temp,'wx');
+  let offset = 0;
+  try {
+    while (offset < source.totalBytes) {
+      const [chunk] = await call('file_media_download',{action:'read',downloadId:source.downloadId,offset},context);
+      const bytes = Buffer.from(chunk.data,'base64');
+      if (chunk.downloadId!==source.downloadId || chunk.nodeId!==source.nodeId || chunk.totalBytes!==source.totalBytes
+          || !bytes.length || chunk.offset!==offset || bytes.length!==chunk.bytesRead || chunk.nextOffset!==offset+bytes.length
+          || chunk.nextOffset>source.totalBytes || chunk.eof!==(chunk.nextOffset===source.totalBytes)
+          || chunk.checksumAlgorithm!=='sha256' || digest(bytes)!==chunk.checksum) throw Error('INVALID_CHUNK');
+      await handle.writeFile(bytes);
+      offset = chunk.nextOffset;
+    }
+    if ((await handle.stat()).size!==source.totalBytes) throw Error('INCOMPLETE_COPY');
+    await handle.sync();
+  } finally { await handle.close(); }
+  return hashFile(temp);
+}
+
+async function publish(temp,folder,stem,sum) {
+  for (let version=1;;version++) {
+    const suffix = version===1 ? '' : `_v${String(version).padStart(2,'0')}`;
+    const dest = path.join(folder,stem+suffix+'.mp4');
+    // A same-volume link publishes the verified bytes atomically and never replaces another cut.
+    try { await fs.link(temp,dest); return dest; }
+    catch (e) { if (e.code!=='EEXIST') throw e; }
+    if (await hashFile(dest)===sum) return dest;
   }
-  if(!nodes.some(n=>n.outputKind==='video'))return;
-  const hist=await call('history_list',{nodeType:'ai-video'});
-  const hc=hist.find(x=>x.expectedContext)?.expectedContext;
-  if(hc?.canvasId!==canvasId || hc?.canvasRevision!==queryContext.canvasRevision)throw new Error('CANVAS_CHANGED');
-  const records=hist.find(x=>x.records)?.records??[];
-  const current=nodes.filter(n=>n.outputKind==='video').sort((a,b)=>{
-    const ka=a.label.match(/(?:SH|镜)(\d+).*?(?:P(\d+))?/i);const kb=b.label.match(/(?:SH|镜)(\d+).*?(?:P(\d+))?/i);
-    return (ka&&kb ? a.label.localeCompare(b.label,undefined,{numeric:true}) : a.displayId-b.displayId);
-  });
-  const folder=manifest.canvases[canvasId] ??= safe(info.project.name)+'_'+safe(canvasId);
-  const destRoot=path.join(exportsRoot,folder);await fs.mkdir(destRoot,{recursive:true});
-  for(let i=0;i<current.length;i++) {
-    const node=current[i];
-    const rec=records.filter(r=>r.nodeId===node.id&&r.status==='success').sort((a,b)=>b.timestamp-a.timestamp)[0];
-    if(!rec) continue;
-    const prior=manifest.receipts[rec.id];
-    if(prior){try{await fs.access(path.join(exportsRoot,prior.file));continue;}catch(e){if(e.code!=='ENOENT')throw e;}}
-    const u=rec.outputPreview;
-    if(!u?.startsWith('http://asset.localhost/')) {await log('SKIP_NO_LOCAL_FILE '+node.displayId);continue;}
-    const src=path.resolve(decodeURIComponent(u.slice('http://asset.localhost/'.length)));
-    if(!inside(path.join(root,'ai-canvas','projects'),src)||path.extname(src).toLowerCase()!=='.mp4')throw new Error('UNEXPECTED_SOURCE');
-    const stat=await fs.stat(src);if(!stat.size)continue;
-    const label=rec.nodeLabel.split('｜').at(-1);
-    const order=Number(rec.nodeLabel.match(/-P(\d+)/)?.[1]??i+1);
-    manifest.nodeNames ??= {};
-    const stableKey=canvasId+'/'+node.id;
-    const stem=manifest.nodeNames[stableKey] ??= String(order).padStart(3,'0')+'_'+safe(label);
-    const sum=await hash(src);let dst=path.join(destRoot,stem+'.mp4');let version=1;
-    for(;;){
-      try{if(await hash(dst)===sum)break;dst=path.join(destRoot,stem+'_v'+String(++version).padStart(2,'0')+'.mp4');}
-      catch(e){if(e.code!=='ENOENT')throw e;
-        const temp=dst+'.copying';await fs.copyFile(src,temp);
-        if(await hash(temp)!==sum)throw new Error('COPY_HASH_MISMATCH');
-        await fs.rename(temp,dst);break;
+}
+
+async function archive(node,folder,stem,context,manifest) {
+  const [source,owner] = await call('file_media_download',{action:'begin',nodeId:node.id});
+  const temp = path.join(folder,`${randomUUID()}.copying`);
+  try {
+    if (owner?.canvasId!==context.canvasId || owner.canvasRevision!==context.canvasRevision || source.nodeId!==node.id) {
+      throw Error('CANVAS_CHANGED');
+    }
+    if (!Number.isSafeInteger(source.totalBytes) || source.totalBytes<1 || !/\.mp4$/i.test(source.fileName)) return;
+    const expected = /^([a-f0-9]{64})\.mp4$/i.exec(source.fileName)?.[1].toLowerCase();
+    const prefix = `${context.canvasId}/${node.id}/`;
+    const prior = expected && manifest.receipts[prefix+expected];
+    if (prior && path.dirname(path.resolve(exportsRoot,prior.file))===folder) {
+      try { if (await hashFile(path.join(exportsRoot,prior.file))===expected) return; }
+      catch (e) { if (e.code!=='ENOENT') throw e; }
+    }
+    const sum = await copyOriginal(source,temp,context);
+    if (expected && sum!==expected) throw Error('COPY_HASH_MISMATCH');
+    const dest = await publish(temp,folder,stem,sum);
+    const file = path.relative(exportsRoot,dest);
+    if (manifest.receipts[prefix+sum]?.file!==file) await log('ARCHIVED '+file);
+    manifest.receipts[prefix+sum] = {canvasId:context.canvasId,nodeId:node.id,sha256:sum,file};
+  } finally {
+    await call('file_media_download',{action:'close',downloadId:source.downloadId}).catch(()=>{});
+    await fs.unlink(temp).catch(e=>{if(e.code!=='ENOENT') throw e;});
+  }
+}
+
+async function scan() {
+  const [info,context] = await call('app_get_state');
+  if (!info.project?.id || !context?.canvasId) return;
+  const nodes = [];
+  for (let offset=0;;) {
+    const [page] = await call('canvas_query',{nodeType:'ai-video',detail:true,limit:10,offset},context);
+    if (page.projectId!==info.project.id) throw Error('CANVAS_CHANGED');
+    nodes.push(...page.nodes);
+    if (!page.hasMore) break;
+    if (!(page.nextOffset>offset)) throw Error('INVALID_PAGE');
+    offset = page.nextOffset;
+  }
+  const current = nodes.filter(n=>n.outputKind==='video' && n.status==='success');
+  if (!current.length) return;
+  let manifest;
+  try { manifest = JSON.parse(await fs.readFile(manifestPath,'utf8')); }
+  catch(e) { if (e.code!=='ENOENT') throw e; manifest={canvases:{},receipts:{}}; }
+  const original = JSON.stringify(manifest);
+  manifest.nodeNames ??= {};
+  const id = context.canvasId;
+  const name = manifest.canvases[id] ??= safe(info.project.name)+'_'+safe(id);
+  const folder = path.resolve(exportsRoot,name);
+  if (path.dirname(folder)!==exportsRoot) throw Error('UNEXPECTED_DESTINATION');
+  await fs.mkdir(folder,{recursive:true});
+  let failed;
+  for (const node of current) {
+    const label = node.label;
+    const order = Number(label.match(/(?:SH|镜)(\d+)/i)?.[1] ?? label.match(/-P(\d+)/i)?.[1] ?? nodes.indexOf(node)+1);
+    const stem = manifest.nodeNames[id+'/'+node.id] ??= String(order).padStart(3,'0')+'_'+safe(label.split('｜').at(-1));
+    if (path.basename(stem)!==stem) throw Error('INVALID_NAME');
+    try { await archive(node,folder,stem,context,manifest); }
+    catch(e) {
+      failed = e;
+      if (e.message==='CANVAS_CHANGED') break;
+    }
+  }
+  if (JSON.stringify(manifest)!==original) {
+    const temp = manifestPath+'.tmp';
+    await fs.writeFile(temp,JSON.stringify(manifest,null,2));
+    await fs.rename(temp,manifestPath);
+  }
+  if (failed) throw failed;
+}
+
+await fs.mkdir(work,{recursive:true});
+if (!once && !alive(canvasPid)) throw Error('OPEN_CANVAS_FIRST');
+if (await acquire()) {
+  try {
+    if (once) await scan();
+    else {
+      await log('STARTED pid='+process.pid);
+      while (alive(canvasPid)) {
+        try { await scan(); }
+        catch (e) {
+          client.close();
+          await log('SCAN_ERROR '+(/^[A-Z_]+$/.test(e.message) ? e.message : 'READ_FAILED'));
+        }
+        for (let i=0;i<15 && alive(canvasPid);i++) await delay(1000);
       }
     }
-    manifest.receipts[rec.id]={canvasId,nodeId:node.id,sha256:sum,file:path.relative(exportsRoot,dst)};
-    await log('ARCHIVED '+path.relative(exportsRoot,dst));
+  } finally {
+    client.close();
+    await fs.unlink(lockPath);
   }
-  const temp=manifestPath+'.tmp';await fs.writeFile(temp,JSON.stringify(manifest,null,2));await fs.rename(temp,manifestPath);
-}
-try {
-  await connect();
-  if(process.argv.includes('--once')){await scan();console.log('Archive scan completed');}
-  else {await log('STARTED pid='+process.pid);for(;;){try{await scan();}catch(e){await log('SCAN_ERROR '+(e.message?.match(/^[A-Z_]+$/)?e.message:'READ_FAILED'));}await new Promise(r=>setTimeout(r,15000));}}
-} finally {
-  child?.stdin.end();child?.kill();await lock.close();await fs.unlink(path.join(work,'worker.lock')).catch(()=>{});
 }

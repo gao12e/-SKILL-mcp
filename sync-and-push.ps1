@@ -3,7 +3,14 @@ $repoRoot = $PSScriptRoot
 $skillSourceRoot = Join-Path $env:USERPROFILE '.codex\skills'
 $mcpSourceRoot = 'D:\bus\manju\zhu_zi\MCP'
 $skillFolders = @('ai-canvas-request-recovery','grok-video','canvas-storyboard-prep','novel-drama-script')
-$mcpFiles = @('ai-canvas-mcp.ps1','ai-canvas-env.ps1','start-ai-canvas.ps1','blender-mcp.ps1','start-blender.ps1','verify-mcp.py','canvas-video-archive.mjs','start-video-archive.ps1')
+$mcpFiles = @(
+    'ai-canvas-mcp.ps1','ai-canvas-env.ps1','start-ai-canvas.ps1',
+    'blender-mcp.ps1','start-blender.ps1','verify-mcp.py',
+    'canvas-video-archive.mjs','canvas-video-archive.test.mjs','start-video-archive.ps1',
+    'work/grok-direct/direct.mjs','work/grok-direct/direct.test.mjs',
+    'work/grok-direct/launcher.test.mjs','work/grok-direct/start.ps1',
+    [regex]::Unescape('\u542f\u52a8AI\u753b\u5e03.cmd')
+)
 
 foreach ($folder in $skillFolders) {
     $source = Join-Path $skillSourceRoot $folder
@@ -22,6 +29,7 @@ foreach ($file in $mcpFiles) {
     $source = Join-Path $mcpSourceRoot $file
     $destination = Join-Path (Join-Path $repoRoot 'mcp') $file
     if (Test-Path -LiteralPath $source) {
+        [void][IO.Directory]::CreateDirectory((Split-Path $destination))
         Copy-Item -LiteralPath $source -Destination $destination -Force
     } elseif (Test-Path -LiteralPath $destination) {
         Remove-Item -LiteralPath $destination -Force
@@ -40,10 +48,11 @@ if ($diffState -eq 0) {
 }
 if ($diffState -ne 1) { throw 'Could not inspect staged changes' }
 
-$staged = @(git -C $repoRoot diff --cached --name-only)
+$staged = @(git -C $repoRoot -c core.quotePath=false diff --cached --name-only)
 if ($LASTEXITCODE -ne 0) { throw 'Could not list staged paths' }
 $allowed = $staged | Where-Object {
-    $_ -eq '.gitignore' -or $_ -eq '.gitattributes' -or $_ -eq 'README.md' -or $_ -eq 'sync-and-push.ps1' -or $_ -match '^(skills|mcp)/'
+    $_ -eq '.gitignore' -or $_ -eq '.gitattributes' -or $_ -eq 'README.md' -or $_ -eq 'sync-and-push.ps1' -or $_ -match '^skills/' -or
+        ($_.StartsWith('mcp/') -and $mcpFiles -contains $_.Substring(4))
 }
 if ($allowed.Count -ne $staged.Count) { throw 'Unexpected path outside the approved skills/MCP sync scope' }
 
